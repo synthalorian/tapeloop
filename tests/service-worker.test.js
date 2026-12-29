@@ -1,0 +1,207 @@
+import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SW_CODE = readFileSync(resolve(ROOT, 'service-worker.js'), 'utf8');
+
+function createResponse(status = 200, body = 'ok') {
+  const response = { status, body };
+  const clone = { status, body, isClone: true };
+  response.clone = vi.fn(() => clone);
+  return { response, clone };
+}
+
+function createHarness(initialCaches = {}) {
+  const listeners = {};
+  const stores = new Map();
+  const cacheKey = (req) => (typeof req === 'string' ? req : req.url);
+
+  function makeCache() {
+    const entries = new Map();
+    return {
+      entries,
+      addAll: vi.fn(async (urls) => {
+        for (const url of urls) entries.set(url, { url, cachedByAddAll: true });
+      }),
+      put: vi.fn(async (req, res) => {
+        entries.set(cacheKey(req), res);
+      }),
+    };
+  }
+
+  for (const [name, entries] of Object.entries(initialCaches)) {
+    const cache = makeCache();
+    for (const [k, v] of Object.entries(entries)) cache.entries.set(k, v);
+    stores.set(name, cache);
+  }
+
+  const caches = {
+    open: vi.fn(async (name) => {
+      if (!stores.has(name)) stores.set(name, makeCache());
+      return stores.get(name);
+    }),
+    keys: vi.fn(async () => [...stores.keys()]),
+    delete: vi.fn(async (name) => stores.delete(name)),
+    match: vi.fn(async (req) => {
+      for (const cache of stores.values()) {
+        const key = cacheKey(req);
+        if (cache.entries.has(key)) return cache.entries.get(key);
+      }
+      return undefined;
+    }),
+  };
+
+  const self = {
+    addEventListener: (type, fn) => {
+      (listeners[type] ||= []).push(fn);
+    },
+    skipWaiting: vi.fn(() => Promise.resolve()),
+    clients: { claim: vi.fn(() => Promise.resolve()) },
+  };
+
+  const fetchMock = vi.fn();
+
+  vm.runInNewContext(SW_CODE, {
+    self,
+    caches,
+    fetch: fetchMock,
+  });
+
+  async function runLifecycle(type) {
+    const waits = [];
+    const event = {
+      waitUntil: vi.fn((p) => { waits.push(Promise.resolve(p)); }),
+    };
+    for (const fn of listeners[type] || []) fn(event);
+    await Promise.all(waits);
+    return event;
+  }
+
+  async function runFetch(request) {
+    let respondWithPromise = null;
+    const waits = [];
+    const event = {
+      request,
+      waitUntil: vi.fn((p) => { waits.push(Promise.resolve(p)); }),
+      respondWith: vi.fn((p) => { respondWithPromise = Promise.resolve(p); }),
+    };
+    for (const fn of listeners.fetch || []) fn(event);
+    const response = await respondWithPromise;
+    return { event, response, waits };
+  }
+
+  return { self, caches, stores, makeCache, fetchMock, runLifecycle, runFetch };
+}
+
+describe('service worker', () => {
+  it('install caches core assets and calls skipWaiting', async () => {
+    const h = createHarness();
+    await h.runLifecycle('install');
+
+    expect(h.caches.open).toHaveBeenCalledWith('tapeloop-v2');
+    const cache = h.stores.get('tapeloop-v2');
+    expect(cache.addAll).toHaveBeenCalledTimes(1);
+    const urls = cache.addAll.mock.calls[0][0];
+    expect(urls).toEqual(expect.arrayContaining(['/', '/index.html', '/manifest.json', '/service-worker.js']));
+    expect(h.self.skipWaiting).toHaveBeenCalledTimes(1);
+    expect(h.self.clients.claim).not.toHaveBeenCalled();
+  });
+
+  it('activate deletes stale tapeloop caches only and claims clients', async () => {
+    const h = createHarness({
+      'tapeloop-v1': {},
+      'tapeloop-v2': {},
+      'other-app-cache': {},
+      'workbox-precache-v2': {},
+    });
+
+    await h.runLifecycle('activate');
+
+    expect(h.caches.delete).toHaveBeenCalledTimes(1);
+    expect(h.caches.delete).toHaveBeenCalledWith('tapeloop-v1');
+    expect([...h.stores.keys()].sort()).toEqual(['other-app-cache', 'tapeloop-v2', 'workbox-precache-v2']);
+    expect(h.self.clients.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetch serves cache hits without touching the network', async () => {
+    const cached = { body: 'cached page' };
+    const h = createHarness({ 'tapeloop-v2': { '/index.html': cached } });
+
+    const { response, event } = await h.runFetch({ url: '/index.html', method: 'GET', mode: 'navigate' });
+
+    expect(response).toBe(cached);
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(event.waitUntil).not.toHaveBeenCalled();
+  });
+
+  it('fetch caches network GET 200 responses via waitUntil and serves them next time', async () => {
+    const h = createHarness();
+    const { response: netRes, clone } = createResponse(200, 'script body');
+    h.fetchMock.mockResolvedValue(netRes);
+    const request = { url: '/app.js', method: 'GET', mode: 'cors' };
+
+    const first = await h.runFetch(request);
+
+    expect(first.response).toBe(netRes);
+    expect(netRes.clone).toHaveBeenCalledTimes(1);
+    expect(first.event.waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(first.waits);
+
+    const cache = h.stores.get('tapeloop-v2');
+    expect(cache.put).toHaveBeenCalledWith(request, clone);
+
+    const second = await h.runFetch(request);
+    expect(second.response).toBe(clone);
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetch skips runtime caching for non-200 responses and non-GET requests', async () => {
+    const h = createHarness();
+    const notFound = createResponse(404, 'missing').response;
+    h.fetchMock.mockResolvedValueOnce(notFound);
+
+    const r1 = await h.runFetch({ url: '/missing', method: 'GET', mode: 'no-cors' });
+    expect(r1.response).toBe(notFound);
+    expect(r1.event.waitUntil).not.toHaveBeenCalled();
+    await Promise.all(r1.waits);
+
+    const postOk = createResponse(200, 'posted').response;
+    h.fetchMock.mockResolvedValueOnce(postOk);
+    const r2 = await h.runFetch({ url: '/api', method: 'POST', mode: 'cors' });
+    expect(r2.response).toBe(postOk);
+    expect(r2.event.waitUntil).not.toHaveBeenCalled();
+    await Promise.all(r2.waits);
+
+    expect(h.caches.open).not.toHaveBeenCalled();
+  });
+
+  it('fetch still returns network response when runtime cache.put fails', async () => {
+    const h = createHarness();
+    const { response: netRes } = createResponse(200, 'fresh');
+    h.fetchMock.mockResolvedValue(netRes);
+
+    const cache = await h.caches.open('tapeloop-v2');
+    cache.put.mockRejectedValueOnce(new Error('QuotaExceededError'));
+
+    const { event, response, waits } = await h.runFetch({ url: '/asset.bin', method: 'GET', mode: 'no-cors' });
+
+    expect(response).toBe(netRes);
+    expect(event.waitUntil).toHaveBeenCalledTimes(1);
+    await expect(Promise.all(waits)).resolves.toBeDefined();
+  });
+
+  it('fetch falls back to cached index.html for offline navigations only', async () => {
+    const offlinePage = { body: 'offline shell' };
+    const h = createHarness({ 'tapeloop-v2': { '/index.html': offlinePage } });
+    h.fetchMock.mockRejectedValue(new Error('network down'));
+
+    const nav = await h.runFetch({ url: '/some/route', method: 'GET', mode: 'navigate' });
+    expect(nav.response).toBe(offlinePage);
+
+    const asset = await h.runFetch({ url: '/missing-asset.js', method: 'GET', mode: 'no-cors' });
+    expect(asset.response).toBeUndefined();
+  });
+});
