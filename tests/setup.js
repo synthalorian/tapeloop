@@ -107,6 +107,20 @@ export class MockAudioContext {
   suspend() { return Promise.resolve(); }
 }
 
+export class MockOfflineAudioContext extends MockAudioContext {
+  constructor(numberOfChannels, length, sampleRate) {
+    super();
+    this.numberOfChannels = numberOfChannels;
+    this.length = Math.floor(length);
+    this.sampleRate = sampleRate;
+    this.rendered = false;
+  }
+  startRendering() {
+    this.rendered = true;
+    return Promise.resolve(this.createBuffer(this.numberOfChannels, this.length, this.sampleRate));
+  }
+}
+
 let cachedDom = null;
 let cachedWindow = null;
 
@@ -167,6 +181,13 @@ export function bootApp() {
 
   window.AudioContext = MockAudioContext;
   window.webkitAudioContext = MockAudioContext;
+  window.__offlineContexts = [];
+  window.OfflineAudioContext = class extends MockOfflineAudioContext {
+    constructor(...args) {
+      super(...args);
+      window.__offlineContexts.push(this);
+    }
+  };
   window.Blob = Blob; // jsdom's Blob lacks .arrayBuffer(); node's has it
 
   // jsdom has no canvas implementation — stub a 2D context that absorbs

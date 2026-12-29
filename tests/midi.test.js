@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { freshBoot } from './setup.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { freshBoot, fakeBuffer } from './setup.js';
 
 let app;
 beforeEach(() => {
@@ -69,5 +69,177 @@ describe('MIDI map', () => {
     expect(pad0Note.textContent).toContain('36');
     expect(pad1Note.textContent).toContain('37');
     expect(pad2Note.textContent).toBe('');
+  });
+});
+
+describe('MIDI messages, learn, CC, and device lifecycle', () => {
+  function enableLearnButton() {
+    const btn = app.document.getElementById('midiLearnBtn');
+    btn.disabled = false;
+    return btn;
+  }
+
+  it('flags unsupported Web MIDI on default jsdom boot', () => {
+    const status = app.document.getElementById('midi-status');
+    expect(status.textContent).toBe('MIDI: not supported in this browser');
+    expect(status.className).toBe('error');
+    expect(app.document.getElementById('midiLearnBtn').disabled).toBe(true);
+  });
+
+  it('triggers mapped pads on note-on and ignores note-off, velocity zero, and unmapped notes', () => {
+    const ctx = app.__test.audioCtx;
+    app.__test.samples[2] = fakeBuffer(1, 4410, 44100, () => 0.5);
+    app.localStorage.setItem('tapeloop_midi_map', JSON.stringify({ 40: 2 }));
+    app.loadMidiMap();
+
+    app.onMidiMessage({ data: new Uint8Array([0x90, 40, 100]) });
+    expect(ctx.sources).toHaveLength(1);
+    expect(ctx.sources[0].buffer).toBe(app.__test.samples[2]);
+    expect(ctx.sources[0].startCalls).toHaveLength(1);
+
+    app.onMidiMessage({ data: [0x80, 40, 64] });
+    app.onMidiMessage({ data: [0x90, 40, 0] });
+    app.onMidiMessage({ data: [0x90, 99, 100] });
+    expect(ctx.sources).toHaveLength(1);
+  });
+
+  it('learns a note onto the selected pad, saves it, and does not trigger the pad', () => {
+    const ctx = app.__test.audioCtx;
+    app.__test.samples[3] = fakeBuffer(1, 4410, 44100, () => 0.5);
+    const pads = app.document.querySelectorAll('.pad');
+    pads[3].click();
+    expect(app.__test.selectedPad).toBe(3);
+
+    const btn = enableLearnButton();
+    btn.click();
+    expect(app.__test.midiLearnMode).toBe(true);
+    expect(btn.classList.contains('active-learn')).toBe(true);
+    expect(app.document.getElementById('status').textContent).toBe('MIDI Learn: Play a note to assign to Pad 4...');
+
+    const sourcesBeforeLearn = ctx.sources.length;
+    app.onMidiMessage({ data: [0x90, 64, 120] });
+
+    expect(app.__test.midiLearnMode).toBe(false);
+    expect(btn.classList.contains('active-learn')).toBe(false);
+    expect(app.__test.midiMap[64]).toBe(3);
+    expect(JSON.parse(app.localStorage.getItem('tapeloop_midi_map'))).toMatchObject({ 64: 3 });
+    expect(app.document.getElementById('status').textContent).toBe('MIDI Learn: Note 64 → Pad 4');
+    expect(pads[3].querySelector('.midi-note').textContent).toContain('64');
+    expect(ctx.sources).toHaveLength(sourcesBeforeLearn);
+
+    app.onMidiMessage({ data: [0x90, 65, 120] });
+    expect(app.__test.midiMap[65]).toBeUndefined();
+  });
+
+  it('cancels MIDI learn on repeat click or 10s timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const btn = enableLearnButton();
+      btn.click();
+      expect(app.__test.midiLearnMode).toBe(true);
+      btn.click();
+      expect(app.__test.midiLearnMode).toBe(false);
+      expect(app.document.getElementById('status').textContent).toBe('MIDI Learn cancelled');
+
+      vi.advanceTimersByTime(10001);
+      expect(app.document.getElementById('status').textContent).toBe('MIDI Learn cancelled');
+
+      btn.click();
+      vi.advanceTimersByTime(10000);
+      expect(app.__test.midiLearnMode).toBe(false);
+      expect(btn.classList.contains('active-learn')).toBe(false);
+      expect(app.document.getElementById('status').textContent).toBe('MIDI Learn timed out');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('maps CC74 to filter cutoff and CC71 to resonance', () => {
+    const filter = app.document.getElementById('filter');
+    const resonance = app.document.getElementById('resonance');
+
+    app.handleMidiCC(74, 0);
+    expect(filter.value).toBe('100');
+    app.handleMidiCC(74, 127);
+    expect(filter.value).toBe('5000');
+    expect(app.document.getElementById('status').textContent).toBe('MIDI CC74: Filter cutoff 5000Hz');
+
+    app.handleMidiCC(71, 127);
+    expect(resonance.value).toBe('30');
+    expect(app.document.getElementById('status').textContent).toBe('MIDI CC71: Resonance 30.0');
+    app.handleMidiCC(71, 0);
+    expect(resonance.value).toBe('0');
+    expect(app.document.getElementById('status').textContent).toBe('MIDI CC71: Resonance 0.0');
+
+    app.handleMidiCC(10, 64);
+    expect(filter.value).toBe('5000');
+    expect(resonance.value).toBe('0');
+
+    app.onMidiMessage({ data: [0xB0, 74, 0] });
+    expect(filter.value).toBe('100');
+  });
+
+  it('resets mapping to defaults only when confirmed', () => {
+    app.localStorage.setItem('tapeloop_midi_map', JSON.stringify({ 60: 2 }));
+    app.loadMidiMap();
+    app.updateMidiDisplay();
+
+    app.confirm = () => false;
+    app.document.getElementById('midiResetBtn').click();
+    expect(app.__test.midiMap).toEqual({ 60: 2 });
+
+    app.confirm = () => true;
+    app.document.getElementById('midiResetBtn').click();
+    expect(app.__test.midiMap).toEqual(app.getDefaultMidiMap());
+    expect(JSON.parse(app.localStorage.getItem('tapeloop_midi_map'))).toEqual(app.getDefaultMidiMap());
+    expect(app.document.getElementById('status').textContent).toBe('MIDI mapping reset to defaults');
+  });
+
+  it('attaches to MIDI inputs and reacts to device state changes when supported', async () => {
+    const inputA = { name: 'Keys A', onmidimessage: null };
+    const inputB = { name: 'Keys B', onmidimessage: null };
+    const fakeAccess = {
+      inputs: new Map([[1, inputA], [2, inputB]]),
+      onstatechange: null,
+    };
+    const requestMIDIAccess = vi.fn(() => Promise.resolve(fakeAccess));
+    Object.defineProperty(app.navigator, 'requestMIDIAccess', { value: requestMIDIAccess, configurable: true });
+
+    app.initMidi();
+    const status = app.document.getElementById('midi-status');
+    await vi.waitFor(() => {
+      if (status.textContent !== 'MIDI: 2 device(s) connected') throw new Error('pending');
+    });
+
+    expect(requestMIDIAccess).toHaveBeenCalledWith({ sysex: false });
+    expect(status.className).toBe('connected');
+    expect(inputA.onmidimessage).toBe(app.onMidiMessage);
+    expect(inputB.onmidimessage).toBe(app.onMidiMessage);
+
+    const port = { type: 'input', state: 'connected', name: 'Pads', onmidimessage: null };
+    fakeAccess.onstatechange({ port });
+    expect(port.onmidimessage).toBe(app.onMidiMessage);
+    expect(status.textContent).toBe('MIDI: Pads connected');
+
+    port.state = 'disconnected';
+    fakeAccess.onstatechange({ port });
+    expect(status.textContent).toBe('MIDI: Pads disconnected');
+
+    fakeAccess.onstatechange({ port: { type: 'output', state: 'connected', name: 'Out' } });
+    expect(status.textContent).toBe('MIDI: Pads disconnected');
+  });
+
+  it('reports Web MIDI access rejection as an error status', async () => {
+    Object.defineProperty(app.navigator, 'requestMIDIAccess', {
+      value: () => Promise.reject(new Error('Permission denied')),
+      configurable: true,
+    });
+
+    app.initMidi();
+    const status = app.document.getElementById('midi-status');
+    await vi.waitFor(() => {
+      if (status.textContent !== 'MIDI: Permission denied') throw new Error('pending');
+    });
+    expect(status.className).toBe('error');
   });
 });
