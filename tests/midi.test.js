@@ -1,10 +1,14 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { freshBoot, fakeBuffer } from './setup.js';
 
 let app;
 beforeEach(() => {
   app = freshBoot();
   app.localStorage.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('MIDI map', () => {
@@ -241,5 +245,53 @@ describe('MIDI messages, learn, CC, and device lifecycle', () => {
       if (status.textContent !== 'MIDI: Permission denied') throw new Error('pending');
     });
     expect(status.className).toBe('error');
+  });
+
+  it('MIDI learn exits learn mode and syncs pad labels when storage write fails', () => {
+    app.__test.midiMap = { 36: 0 };
+    app.updateMidiDisplay();
+
+    const pads = app.document.querySelectorAll('.pad');
+    pads[3].click();
+    const btn = enableLearnButton();
+    btn.click();
+    expect(app.__test.midiLearnMode).toBe(true);
+
+    vi.spyOn(app.Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+
+    expect(() => app.onMidiMessage({ data: [0x90, 64, 120] })).not.toThrow();
+
+    expect(app.__test.midiLearnMode).toBe(false);
+    expect(btn.classList.contains('active-learn')).toBe(false);
+    expect(app.__test.midiMap[64]).toBe(3);
+    expect(pads[3].querySelector('.midi-note').textContent).toContain('64');
+    expect(app.document.getElementById('status').textContent).toContain('storage unavailable');
+
+    app.onMidiMessage({ data: [0x90, 65, 120] });
+    expect(app.__test.midiMap[65]).toBeUndefined();
+  });
+
+  it('MIDI reset refreshes pad labels and reports storage failure when write fails', () => {
+    app.localStorage.setItem('tapeloop_midi_map', JSON.stringify({ 60: 2 }));
+    app.loadMidiMap();
+    app.updateMidiDisplay();
+
+    const pads = app.document.querySelectorAll('.pad');
+    expect(pads[2].querySelector('.midi-note').textContent).toContain('60');
+
+    app.confirm = () => true;
+    vi.spyOn(app.Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+
+    const resetBtn = app.document.getElementById('midiResetBtn');
+    expect(() => resetBtn.onclick()).not.toThrow();
+
+    expect(app.__test.midiMap).toEqual(app.getDefaultMidiMap());
+    expect(pads[0].querySelector('.midi-note').textContent).toBe('MIDI:36');
+    expect(pads[2].querySelector('.midi-note').textContent).toBe('MIDI:38');
+    expect(app.document.getElementById('status').textContent).toContain('storage unavailable');
   });
 });

@@ -259,7 +259,12 @@ function loadMidiMap(){
 }
 
 function saveMidiMap(){
-  localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(midiMap));
+  try{
+    localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(midiMap));
+    return true;
+  }catch(e){
+    return false;
+  }
 }
 
 function updateMidiDisplay(){
@@ -1565,12 +1570,14 @@ function onMidiMessage(event){
   if(command === 0x90 && velocity > 0){
     if(midiLearnMode){
       midiMap[note] = selectedPad;
-      saveMidiMap();
+      const saved = saveMidiMap();
       updateMidiDisplay();
       midiLearnMode = false;
       document.getElementById('midiLearnBtn').classList.remove('active-learn');
-      updateStatus(`MIDI Learn: Note ${note} → Pad ${selectedPad+1}`);
       clearTimeout(midiLearnTimeout);
+      updateStatus(saved
+        ? `MIDI Learn: Note ${note} → Pad ${selectedPad+1}`
+        : `MIDI Learn: Note ${note} → Pad ${selectedPad+1} (not saved: storage unavailable)`);
       return;
     }
     if(midiMap[note] !== undefined){
@@ -1656,9 +1663,11 @@ document.getElementById('midiLearnBtn').onclick = ()=>{
 document.getElementById('midiResetBtn').onclick = ()=>{
   if(confirm('Reset MIDI mapping to defaults?')){
     midiMap = getDefaultMidiMap();
-    saveMidiMap();
+    const saved = saveMidiMap();
     updateMidiDisplay();
-    updateStatus('MIDI mapping reset to defaults');
+    updateStatus(saved
+      ? 'MIDI mapping reset to defaults'
+      : 'MIDI mapping reset to defaults (not saved: storage unavailable)');
   }
 };
 
