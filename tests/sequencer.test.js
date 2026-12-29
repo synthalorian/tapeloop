@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { freshBoot, fakeBuffer } from './setup.js';
 
 let app;
@@ -82,6 +82,74 @@ describe('pad triggering and effects', () => {
     app.triggerPad(0);
     expect(ctx.processors).toHaveLength(0);
     expect(ctx.sources).toHaveLength(1);
+  });
+
+  it('stops LFOs and disconnects bitcrusher and effect chain after pad playback ends', () => {
+    vi.useFakeTimers();
+    try {
+      loadPadSamples();
+      app.document.getElementById('crush').value = '100';
+      app.document.getElementById('chorusRate').value = '50';
+      app.document.getElementById('flangerRate').value = '50';
+
+      app.triggerPad(0);
+      app.triggerPad(0);
+
+      expect(ctx.oscillators).toHaveLength(4);
+      expect(ctx.processors).toHaveLength(2);
+      ctx.oscillators.forEach((o) => vi.spyOn(o, 'disconnect'));
+      ctx.processors.forEach((p) => vi.spyOn(p, 'disconnect'));
+
+      ctx.sources.forEach((s) => {
+        expect(typeof s.onended).toBe('function');
+        s.onended();
+      });
+      vi.advanceTimersByTime(14999);
+
+      expect(ctx.oscillators.every((o) => o.stopCalls.length === 0)).toBe(true);
+
+      vi.advanceTimersByTime(1);
+
+      ctx.oscillators.forEach((o) => {
+        expect(o.stopCalls).toHaveLength(1);
+        expect(o.disconnect).toHaveBeenCalledTimes(1);
+      });
+      ctx.processors.forEach((p) => {
+        expect(p.disconnect).toHaveBeenCalledTimes(1);
+        expect(p.onaudioprocess).toBeNull();
+      });
+
+      ctx.sources.forEach((s) => s.onended());
+      vi.advanceTimersByTime(20000);
+      ctx.oscillators.forEach((o) => expect(o.stopCalls).toHaveLength(1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('disconnects non-crush effect chain output after scheduled pad ends', () => {
+    vi.useFakeTimers();
+    try {
+      loadPadSamples();
+      app.document.getElementById('crush').value = '0';
+      app.document.getElementById('chorusRate').value = '50';
+      app.document.getElementById('delayTime').value = '40';
+
+      const disconnectSpy = vi.spyOn(Object.getPrototypeOf(ctx.destination), 'disconnect');
+      app.playScheduledPad(0, 0);
+
+      expect(ctx.processors).toHaveLength(0);
+      expect(ctx.oscillators).toHaveLength(1);
+      disconnectSpy.mockClear();
+
+      ctx.sources[0].onended();
+      vi.advanceTimersByTime(15000);
+
+      expect(ctx.oscillators[0].stopCalls).toHaveLength(1);
+      expect(disconnectSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

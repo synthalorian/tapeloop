@@ -634,12 +634,13 @@ function triggerPad(idx){
   const gain = audioCtx.createGain();
   gain.gain.value = 0.8;
   src.connect(gain);
-  applyEffects(gain);
+  const cleanupEffects = applyEffects(gain);
   
   // Apply trim points
   const trim = trimPoints[idx];
   const offset = trim.start * samples[idx].duration;
   const duration = (trim.end - trim.start) * samples[idx].duration;
+  src.onended = ()=>{ setTimeout(cleanupEffects, 15000); };
   src.start(0, offset, duration);
   
   const pad = document.querySelectorAll('.pad')[idx];
@@ -670,6 +671,7 @@ function applyEffects(node, destination = masterGain){
   const compGainVal = parseFloat(document.getElementById('compGain').value);
 
   let currentNode = node;
+  const lfos = [];
 
   // 1. Compressor
   const compressor = audioCtx.createDynamicsCompressor();
@@ -723,6 +725,7 @@ function applyEffects(node, destination = masterGain){
     lfo.connect(lfoGain);
     lfoGain.connect(chorusDelay.delayTime);
     lfo.start();
+    lfos.push(lfo);
 
     chorusInput.connect(chorusDelay);
     chorusDelay.connect(wetGain);
@@ -763,6 +766,7 @@ function applyEffects(node, destination = masterGain){
     lfo.connect(lfoGain);
     lfoGain.connect(flangerDelay.delayTime);
     lfo.start();
+    lfos.push(lfo);
 
     // Feedback path
     const feedbackGain = audioCtx.createGain();
@@ -867,9 +871,10 @@ function applyEffects(node, destination = masterGain){
   currentNode.connect(analyser);
 
   // 8. Bitcrush (downsample)
+  let crusher = null;
   if(crush>0){
     const bufferSize = 4096;
-    const crusher = audioCtx.createScriptProcessor(bufferSize,1,1);
+    crusher = audioCtx.createScriptProcessor(bufferSize,1,1);
     let bits = Math.max(1,16-crush*14);
     crusher.onaudioprocess = (e)=>{
       const input = e.inputBuffer.getChannelData(0);
@@ -884,6 +889,22 @@ function applyEffects(node, destination = masterGain){
   }else{
     currentNode.connect(destination);
   }
+
+  let cleanedUp = false;
+  return ()=>{
+    if(cleanedUp)return;
+    cleanedUp = true;
+    lfos.forEach((lfo)=>{
+      try{ lfo.stop(); }catch(e){}
+      try{ lfo.disconnect(); }catch(e){}
+    });
+    if(crusher){
+      crusher.onaudioprocess = null;
+      try{ crusher.disconnect(); }catch(e){}
+    }
+    try{ currentNode.disconnect(); }catch(e){}
+    try{ node.disconnect(); }catch(e){}
+  };
 }
 
 // ========== SCHEDULER ==========
@@ -894,12 +915,13 @@ function playScheduledPad(padIndex, time){
     const gain = audioCtx.createGain();
     gain.gain.value = 0.6;
     src.connect(gain);
-    applyEffects(gain);
+    const cleanupEffects = applyEffects(gain);
     
     // Apply trim points
     const trim = trimPoints[padIndex];
     const offset = trim.start * samples[padIndex].duration;
     const duration = (trim.end - trim.start) * samples[padIndex].duration;
+    src.onended = ()=>{ setTimeout(cleanupEffects, 15000); };
     src.start(time, offset, duration);
   }
 }
