@@ -234,4 +234,125 @@ describe('service worker', () => {
     const nav = await h.runFetch({ url: 'https://example.com/apps/tapeloop/deep/route', method: 'GET', mode: 'navigate' });
     expect(nav.response).toEqual({ url: 'https://example.com/apps/tapeloop/index.html', cachedByAddAll: true });
   });
+
+  it('install propagates precache failure through waitUntil and skips skipWaiting', async () => {
+    const h = createHarness({ 'tapeloop-v2': {} });
+    const failure = new Error('precache network failure');
+    h.stores.get('tapeloop-v2').addAll.mockRejectedValueOnce(failure);
+
+    await expect(h.runLifecycle('install')).rejects.toBe(failure);
+
+    expect(h.stores.get('tapeloop-v2').addAll).toHaveBeenCalledTimes(1);
+    expect(h.self.skipWaiting).not.toHaveBeenCalled();
+  });
+
+  it('activate matches cache names by exact tapeloop- prefix boundaries and preserves similar names', async () => {
+    const h = createHarness({
+      'tapeloop-v2': {},
+      'tapeloop-': {},
+      'tapeloop-v2-beta': {},
+      'tapeloop': {},
+      'Tapeloop-v1': {},
+      'other-tapeloop-v1': {},
+      'other-app-cache': {},
+    });
+
+    await h.runLifecycle('activate');
+
+    expect(h.caches.delete).toHaveBeenCalledTimes(2);
+    const deleted = h.caches.delete.mock.calls.map((args) => args[0]).sort();
+    expect(deleted).toEqual(['tapeloop-', 'tapeloop-v2-beta']);
+    expect([...h.stores.keys()].sort()).toEqual([
+      'Tapeloop-v1',
+      'other-app-cache',
+      'other-tapeloop-v1',
+      'tapeloop',
+      'tapeloop-v2',
+    ]);
+    expect(h.self.clients.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('activate calls clients.claim and skips deletion when no stale caches exist', async () => {
+    const h = createHarness({
+      'tapeloop-v2': {},
+      'unrelated-cache': {},
+    });
+
+    await h.runLifecycle('activate');
+
+    expect(h.caches.delete).not.toHaveBeenCalled();
+    expect(h.caches.keys).toHaveBeenCalledTimes(1);
+    expect(h.self.clients.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetch does not runtime-cache non-200 boundary statuses, opaque responses, or HEAD requests', async () => {
+    const h = createHarness();
+
+    for (const status of [201, 204, 206, 0]) {
+      const netRes = createResponse(status, `status ${status}`).response;
+      h.fetchMock.mockResolvedValueOnce(netRes);
+      const req = { url: `https://example.com/tapeloop/media/${status}`, method: 'GET', mode: status === 0 ? 'no-cors' : 'cors' };
+      const result = await h.runFetch(req);
+      expect(result.response).toBe(netRes);
+      expect(netRes.clone).not.toHaveBeenCalled();
+      expect(result.event.waitUntil).not.toHaveBeenCalled();
+    }
+
+    const headRes = createResponse(200, '').response;
+    h.fetchMock.mockResolvedValueOnce(headRes);
+    const head = await h.runFetch({ url: 'https://example.com/tapeloop/asset.js', method: 'HEAD', mode: 'same-origin' });
+    expect(head.response).toBe(headRes);
+    expect(headRes.clone).not.toHaveBeenCalled();
+    expect(head.event.waitUntil).not.toHaveBeenCalled();
+
+    expect(h.caches.open).not.toHaveBeenCalled();
+    expect(h.stores.size).toBe(0);
+  });
+
+  it('fetch still serves network response and fulfills waitUntil when caches.open rejects', async () => {
+    const h = createHarness();
+    const { response: netRes } = createResponse(200, 'ok despite storage failure');
+    h.fetchMock.mockResolvedValue(netRes);
+    h.caches.open.mockRejectedValueOnce(new Error('CacheStorage unavailable'));
+
+    const { event, response, waits } = await h.runFetch({
+      url: 'https://example.com/tapeloop/runtime.js',
+      method: 'GET',
+      mode: 'same-origin',
+    });
+
+    expect(response).toBe(netRes);
+    expect(h.caches.open).toHaveBeenCalledWith('tapeloop-v2');
+    expect(event.waitUntil).toHaveBeenCalledTimes(1);
+    await expect(Promise.all(waits)).resolves.toBeDefined();
+  });
+
+  it('fetch offline navigation resolves cleanly when no cached index shell exists', async () => {
+    const h = createHarness();
+    h.fetchMock.mockRejectedValue(new Error('offline'));
+
+    const { response } = await h.runFetch({
+      url: 'https://example.com/tapeloop/missing-route',
+      method: 'GET',
+      mode: 'navigate',
+    });
+
+    expect(response).toBeUndefined();
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    expect(h.caches.match).toHaveBeenCalledTimes(2);
+    expect(h.caches.match.mock.calls[1][0]).toBe('https://example.com/tapeloop/index.html');
+  });
+
+  it('fetch serves cache hits found outside tapeloop-v2 without network or runtime caching', async () => {
+    const cached = { body: 'from another cache' };
+    const url = 'https://example.com/tapeloop/shared.css';
+    const h = createHarness({ 'other-app-cache': { [url]: cached } });
+
+    const { response, event } = await h.runFetch({ url, method: 'GET', mode: 'same-origin' });
+
+    expect(response).toBe(cached);
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.caches.open).not.toHaveBeenCalled();
+    expect(event.waitUntil).not.toHaveBeenCalled();
+  });
 });
