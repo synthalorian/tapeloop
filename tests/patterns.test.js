@@ -349,6 +349,34 @@ describe('pattern JSON import/export', () => {
     expect(exported.pattern).toEqual(pattern);
   });
 
+  it('revokes pattern JSON export object URL after download starts', () => {
+    const pattern = { sequencer: Array(16).fill(false), bpm: 120 };
+    app.savePatterns({ toExport: pattern });
+    app.updatePatternSelect();
+    app.document.getElementById('patternSelect').value = 'toExport';
+
+    const prevCreate = app.URL.createObjectURL;
+    const prevRevoke = app.URL.revokeObjectURL;
+    try {
+      vi.useFakeTimers();
+      app.URL.createObjectURL = vi.fn(() => 'blob:pattern-json-url');
+      app.URL.revokeObjectURL = vi.fn();
+      vi.spyOn(app.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+      app.document.getElementById('exportPatternBtn').onclick();
+      expect(app.URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(app.URL.revokeObjectURL).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1000);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledWith('blob:pattern-json-url');
+    } finally {
+      vi.useRealTimers();
+      if (prevCreate) app.URL.createObjectURL = prevCreate; else delete app.URL.createObjectURL;
+      if (prevRevoke) app.URL.revokeObjectURL = prevRevoke; else delete app.URL.revokeObjectURL;
+    }
+  });
+
   it('ignores prototype-inherited bank names on pattern load without polluting prototypes', () => {
     const seq = Array(16).fill(true);
     const raw = JSON.stringify({

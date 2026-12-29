@@ -214,4 +214,45 @@ describe('WAV downloads', () => {
     expect(anchors[0].download).toBe('tapeloop-pattern.wav');
     expect(app.document.getElementById('status').textContent).toBe('Exported WAV');
   });
+
+  it('revokes object URLs after pad and pattern WAV downloads start', async () => {
+    const prevCreate = app.URL.createObjectURL;
+    const prevRevoke = app.URL.revokeObjectURL;
+    const prevSeq = [...app.__test.sequencer];
+    const prevSeq2 = [...app.__test.sequencer2];
+    try {
+      vi.useFakeTimers();
+      app.URL.createObjectURL = vi.fn(() => 'blob:wav-export-url');
+      app.URL.revokeObjectURL = vi.fn();
+      vi.spyOn(app.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+      app.__test.samples[4] = fakeBuffer(1, 100, 44100, () => 0.5);
+      app.exportPadWav(4);
+      expect(app.URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(app.URL.revokeObjectURL).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1000);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledWith('blob:wav-export-url');
+
+      app.URL.revokeObjectURL.mockClear();
+      app.__test.samples[0] = fakeBuffer(1, 100, 44100, () => 0.5);
+      app.__test.sequencer.fill(false);
+      app.__test.sequencer[0] = true;
+      app.__test.sequencer2.fill(false);
+
+      await app.document.getElementById('exportWavBtn').onclick();
+      expect(app.URL.revokeObjectURL).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1000);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+      expect(app.URL.revokeObjectURL).toHaveBeenCalledWith('blob:wav-export-url');
+    } finally {
+      vi.useRealTimers();
+      app.__test.sequencer.splice(0, 16, ...prevSeq);
+      app.__test.sequencer2.splice(0, 16, ...prevSeq2);
+      if (prevCreate) app.URL.createObjectURL = prevCreate; else delete app.URL.createObjectURL;
+      if (prevRevoke) app.URL.revokeObjectURL = prevRevoke; else delete app.URL.revokeObjectURL;
+    }
+  });
 });
