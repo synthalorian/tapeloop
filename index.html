@@ -592,20 +592,34 @@ for(let i=0;i<16;i++){
   seqDiv2.appendChild(step);
 }
 
+const sampleLoadTokens = Array(8).fill(0);
 function loadSample(idx,file){
-  if(!file)return;
+  if(!Number.isInteger(idx) || idx<0 || idx>=samples.length || !file)return;
+  const token = ++sampleLoadTokens[idx];
   const reader = new FileReader();
+  reader.onerror = ()=>{
+    if(token !== sampleLoadTokens[idx])return;
+    updateStatus(`Failed to read sample: ${file.name}`);
+  };
   reader.onload = (e)=>{
     audioCtx.decodeAudioData(e.target.result,(buffer)=>{
+      if(token !== sampleLoadTokens[idx])return;
       samples[idx]=buffer;
       sampleNames[idx]=file.name;
       const pad = document.querySelectorAll('.pad')[idx];
       pad.classList.add('loaded');
       pad.querySelector('.pad-name').textContent = file.name;
       updateStatus(`Loaded sample ${idx+1}: ${file.name}`);
+    },()=>{
+      if(token !== sampleLoadTokens[idx])return;
+      updateStatus(`Failed to decode sample: ${file.name}`);
     });
   };
-  reader.readAsArrayBuffer(file);
+  try{
+    reader.readAsArrayBuffer(file);
+  }catch(e){
+    if(token === sampleLoadTokens[idx])updateStatus(`Failed to read sample: ${file.name}`);
+  }
 }
 
 function triggerPad(idx){
@@ -1496,7 +1510,9 @@ function writeString(view,offset,string){
 
 // ========== KEYBOARD SHORTCUTS ==========
 document.onkeydown = (e)=>{
-  if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
+  if(e.ctrlKey || e.metaKey || e.altKey || e.repeat)return;
+  const target = e.target;
+  if(target && (target.tagName==='INPUT'||target.tagName==='SELECT'||target.tagName==='TEXTAREA'||target.isContentEditable))return;
   if(e.key>='1'&&e.key<='8'){e.preventDefault();triggerPad(parseInt(e.key)-1);}
   if(e.key===' '){e.preventDefault();document.getElementById('playBtn').click();}
   if(e.key==='r'||e.key==='R'){e.preventDefault();document.getElementById('recBtn').click();}
