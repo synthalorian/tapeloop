@@ -340,6 +340,7 @@ function initTrimControls(){
 
 // ========== BANK FUNCTIONS ==========
 function switchBank(bank){
+  if(!Object.prototype.hasOwnProperty.call(banks, bank))return;
   // Save current state to current bank
   banks[currentBank].sequencer = [...sequencer];
   banks[currentBank].sequencer2 = [...sequencer2];
@@ -398,7 +399,15 @@ function addToSong(){
 }
 
 function removeFromSong(index){
+  if(!Number.isInteger(index) || index < 0 || index >= songChain.length)return;
   songChain.splice(index, 1);
+  if(songChain.length === 0){
+    currentSongStep = 0;
+  }else if(index < currentSongStep){
+    currentSongStep--;
+  }else if(index === currentSongStep){
+    currentSongStep = (index - 1 + songChain.length) % songChain.length;
+  }
   updateSongChainDisplay();
 }
 
@@ -437,7 +446,10 @@ function updateSongChainDisplay(){
 }
 
 function getSongs(){
-  try{return JSON.parse(localStorage.getItem(SONG_KEY))||{};}catch(e){return {};}
+  try{
+    const parsed = JSON.parse(localStorage.getItem(SONG_KEY));
+    return isRecord(parsed) ? parsed : {};
+  }catch(e){return {};}
 }
 
 function saveSongs(songs){
@@ -472,11 +484,16 @@ function loadSong(){
   const songs = getSongs();
   const s = songs[name];
   if(!s){updateStatus('Song not found');return;}
-  songChain = [...s.chain];
-  bpm = s.bpm || 120;
+  if(!isRecord(s) || !Array.isArray(s.chain)){
+    updateStatus('Invalid song');
+    return;
+  }
+  songChain = s.chain.filter((bank)=>Object.prototype.hasOwnProperty.call(banks, bank));
+  bpm = sanitizeBpm(s.bpm);
   document.getElementById('bpmSlider').value = bpm;
   document.getElementById('bpmVal').textContent = bpm;
   currentSongStep = 0;
+  currentStep = 0;
   if(songChain.length > 0){
     switchBank(songChain[0]);
   }
@@ -853,7 +870,7 @@ function playScheduledPad(padIndex, time){
 }
 
 function schedule(){
-  const secondsPerBeat = 60.0/bpm;
+  const secondsPerBeat = 60.0/sanitizeBpm(bpm);
   const secondsPerStep = secondsPerBeat/4;
   while(nextNoteTime<audioCtx.currentTime+0.1){
     const anySolo = track1Solo || track2Solo;
@@ -873,16 +890,16 @@ function schedule(){
     document.querySelectorAll('#sequencer2 .step').forEach((s,i)=>s.classList.toggle('current',i===currentStep));
     currentStep = (currentStep+1)%16;
     nextNoteTime += secondsPerStep;
+
+    // Handle song mode progression once per completed 16-step cycle
+    if(currentStep === 0 && songMode && songChain.length > 0){
+      currentSongStep = (currentSongStep + 1) % songChain.length;
+      switchBank(songChain[currentSongStep]);
+      updateSongChainDisplay();
+    }
   }
-  
-  // Handle song mode progression
-  if(songMode && songChain.length > 0 && currentStep === 0){
-    currentSongStep = (currentSongStep + 1) % songChain.length;
-    switchBank(songChain[currentSongStep]);
-    updateSongChainDisplay();
-  }
-  
-  timerID = requestAnimationFrame(schedule);
+
+  if(isPlaying) timerID = requestAnimationFrame(schedule);
 }
 
 document.getElementById('playBtn').onclick = ()=>{
@@ -893,6 +910,7 @@ document.getElementById('playBtn').onclick = ()=>{
     nextNoteTime = audioCtx.currentTime+0.05;
     if(songMode && songChain.length > 0){
       currentSongStep = 0;
+      currentStep = 0;
       switchBank(songChain[0]);
       updateSongChainDisplay();
     }

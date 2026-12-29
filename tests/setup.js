@@ -24,17 +24,24 @@ class MockNode {
     this.detune = new MockParam(0);
     this.pan = new MockParam(0);
     this.delayTime = new MockParam(0);
+    this.threshold = new MockParam(-24);
+    this.knee = new MockParam(30);
+    this.ratio = new MockParam(12);
+    this.attack = new MockParam(0.003);
+    this.release = new MockParam(0.25);
     this.type = '';
     this.buffer = null;
     this.loop = false;
     this.loopStart = 0;
     this.loopEnd = 0;
     this.onended = null;
+    this.startCalls = [];
+    this.stopCalls = [];
   }
   connect(node) { return node; }
   disconnect() {}
-  start() {}
-  stop() {}
+  start(...args) { this.startCalls.push(args); }
+  stop(...args) { this.stopCalls.push(args); }
 }
 
 export class MockAudioContext {
@@ -43,13 +50,33 @@ export class MockAudioContext {
     this.destination = new MockNode();
     this.currentTime = 0;
     this.state = 'running';
+    this.sources = [];
+    this.oscillators = [];
+    this.processors = [];
   }
   createGain() { return new MockNode(); }
-  createBufferSource() { return new MockNode(); }
+  createBufferSource() {
+    const n = new MockNode();
+    this.sources.push(n);
+    return n;
+  }
   createBiquadFilter() { return new MockNode(); }
   createDynamicsCompressor() { return new MockNode(); }
   createDelay() { return new MockNode(); }
-  createOscillator() { return new MockNode(); }
+  createScriptProcessor(bufferSize = 4096, inputChannels = 1, outputChannels = 1) {
+    const n = new MockNode();
+    n.bufferSize = bufferSize;
+    n.inputChannels = inputChannels;
+    n.outputChannels = outputChannels;
+    n.onaudioprocess = null;
+    this.processors.push(n);
+    return n;
+  }
+  createOscillator() {
+    const n = new MockNode();
+    this.oscillators.push(n);
+    return n;
+  }
   createAnalyser() {
     const n = new MockNode();
     n.fftSize = 2048;
@@ -69,6 +96,11 @@ export class MockAudioContext {
       duration: len / sr,
       getChannelData: (i) => data[i],
     };
+  }
+  createMediaStreamDestination() {
+    const n = new MockNode();
+    n.stream = { getTracks: () => [] };
+    return n;
   }
   decodeAudioData() { return Promise.resolve(this.createBuffer(1, 1, this.sampleRate)); }
   resume() { return Promise.resolve(); }
@@ -93,6 +125,7 @@ const TEST_BRIDGE = `
   get currentStep(){ return currentStep; },
   set currentStep(v){ currentStep = v; },
   get isPlaying(){ return isPlaying; },
+  set isPlaying(v){ isPlaying = v; },
   get currentBank(){ return currentBank; },
   get banks(){ return banks; },
   get songMode(){ return songMode; },
@@ -182,6 +215,7 @@ export function fakeBuffer(channels, frames, sampleRate, fill) {
     numberOfChannels: channels,
     length: frames,
     sampleRate,
+    duration: frames / sampleRate,
     getChannelData: (i) => data[i],
   };
 }
