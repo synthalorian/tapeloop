@@ -872,6 +872,11 @@ function playScheduledPad(padIndex, time){
 function schedule(){
   const secondsPerBeat = 60.0/sanitizeBpm(bpm);
   const secondsPerStep = secondsPerBeat/4;
+  if(nextNoteTime<audioCtx.currentTime){
+    const missedSteps = Math.ceil((audioCtx.currentTime - nextNoteTime)/secondsPerStep);
+    currentStep = (currentStep + missedSteps)%16;
+    nextNoteTime += missedSteps*secondsPerStep;
+  }
   while(nextNoteTime<audioCtx.currentTime+0.1){
     const anySolo = track1Solo || track2Solo;
 
@@ -954,13 +959,16 @@ document.getElementById('recBtn').onclick = async ()=>{
 
 // ========== BPM & TAP TEMPO ==========
 document.getElementById('bpmSlider').oninput = (e)=>{
-  bpm = parseInt(e.target.value);
+  bpm = sanitizeBpm(Number(e.target.value));
   document.getElementById('bpmVal').textContent = bpm;
 };
 
 let tapTimes = [];
 document.getElementById('tapBtn').onclick = ()=>{
   const now = Date.now();
+  if(tapTimes.length && now - tapTimes[tapTimes.length-1] > 2000){
+    tapTimes = [];
+  }
   tapTimes.push(now);
   if(tapTimes.length>4)tapTimes.shift();
   if(tapTimes.length>=2){
@@ -1145,10 +1153,12 @@ updateSongSelect();
 // ========== EXPORT TO WAV (PATTERN) ==========
 document.getElementById('exportWavBtn').onclick = async ()=>{
   if(!samples[0] && !samples[1]){updateStatus('Load at least one sample on pad 1 or 2 first');return;}
+  try{
   updateStatus('Rendering WAV...');
-  const duration = (60/bpm)*4; // 4 bars = 16 steps
-  const offlineCtx = new OfflineAudioContext(2,audioCtx.sampleRate*duration,audioCtx.sampleRate);
-  const secondsPerBeat = 60.0/bpm;
+  const exportBpm = sanitizeBpm(bpm);
+  const duration = (60/exportBpm)*4; // 16 steps (4 beats)
+  const offlineCtx = new OfflineAudioContext(2,Math.floor(audioCtx.sampleRate*duration),audioCtx.sampleRate);
+  const secondsPerBeat = 60.0/exportBpm;
   const secondsPerStep = secondsPerBeat/4;
 
   // Build offline effects chain
@@ -1389,6 +1399,9 @@ document.getElementById('exportWavBtn').onclick = async ()=>{
   a.download = 'tapeloop-pattern.wav';
   a.click();
   updateStatus('Exported WAV');
+  }catch(err){
+    updateStatus('WAV export failed: '+(err&&err.message?err.message:err));
+  }
 };
 
 // ========== PER-PAD WAV EXPORT ==========
