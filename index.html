@@ -988,29 +988,51 @@ document.getElementById('playBtn').onclick = ()=>{
 let mediaRecorder = null;
 let recordedChunks = [];
 document.getElementById('recBtn').onclick = async ()=>{
+  const recBtn = document.getElementById('recBtn');
   if(mediaRecorder&&mediaRecorder.state==='recording'){
     mediaRecorder.stop();
-    document.getElementById('recBtn').textContent='● REC';
+    recBtn.textContent='● REC';
     return;
   }
   const dest = audioCtx.createMediaStreamDestination();
   // Connect master to dest for recording
   masterGain.connect(dest);
-  const stream = dest.stream;
-  mediaRecorder = new MediaRecorder(stream);
-  recordedChunks = [];
-  mediaRecorder.ondataavailable = (e)=>{if(e.data.size>0)recordedChunks.push(e.data);};
-  mediaRecorder.onstop = ()=>{
-    masterGain.disconnect(dest);
-    const blob = new Blob(recordedChunks,{type:'audio/webm'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'tapeloop-mix.webm';
-    a.click();
-  };
-  mediaRecorder.start();
-  document.getElementById('recBtn').textContent='⏹ STOP';
+  const chunks = [];
+  let recorder = null;
+  try{
+    recorder = new MediaRecorder(dest.stream);
+    recordedChunks = chunks;
+    recorder.ondataavailable = (e)=>{if(e.data&&e.data.size>0)chunks.push(e.data);};
+    recorder.onstop = ()=>{
+      try{ masterGain.disconnect(dest); }catch(e){}
+      if(mediaRecorder === recorder){
+        mediaRecorder = null;
+        recBtn.textContent='● REC';
+      }
+      const blob = new Blob(chunks,{type:'audio/webm'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'tapeloop-mix.webm';
+      a.click();
+      if(typeof URL.revokeObjectURL === 'function'){
+        setTimeout(()=>URL.revokeObjectURL(url), 1000);
+      }
+    };
+    recorder.start();
+  }catch(err){
+    if(recorder){
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+    }
+    try{ masterGain.disconnect(dest); }catch(e){}
+    if(mediaRecorder === recorder) mediaRecorder = null;
+    recBtn.textContent='● REC';
+    updateStatus('Recording failed: '+(err&&err.message?err.message:err));
+    return;
+  }
+  mediaRecorder = recorder;
+  recBtn.textContent='⏹ STOP';
   updateStatus('Recording...');
 };
 
