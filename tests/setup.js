@@ -75,7 +75,50 @@ export class MockAudioContext {
   suspend() { return Promise.resolve(); }
 }
 
+let cachedDom = null;
 let cachedWindow = null;
+
+const TEST_BRIDGE = `
+;window.__test = {
+  get samples(){ return samples; },
+  get sampleNames(){ return sampleNames; },
+  get trimPoints(){ return trimPoints; },
+  set trimPoints(v){ trimPoints = v; },
+  get sequencer(){ return sequencer; },
+  set sequencer(v){ sequencer = v; },
+  get sequencer2(){ return sequencer2; },
+  set sequencer2(v){ sequencer2 = v; },
+  get bpm(){ return bpm; },
+  set bpm(v){ bpm = v; },
+  get currentStep(){ return currentStep; },
+  set currentStep(v){ currentStep = v; },
+  get isPlaying(){ return isPlaying; },
+  get currentBank(){ return currentBank; },
+  get banks(){ return banks; },
+  get songMode(){ return songMode; },
+  set songMode(v){ songMode = v; },
+  get songChain(){ return songChain; },
+  set songChain(v){ songChain = v; },
+  get currentSongStep(){ return currentSongStep; },
+  set currentSongStep(v){ currentSongStep = v; },
+  get midiMap(){ return midiMap; },
+  set midiMap(v){ midiMap = v; },
+  get midiLearnMode(){ return midiLearnMode; },
+  get selectedPad(){ return selectedPad; },
+  set selectedPad(v){ selectedPad = v; },
+  get nextNoteTime(){ return nextNoteTime; },
+  set nextNoteTime(v){ nextNoteTime = v; },
+  get track1Mute(){ return track1Mute; },
+  set track1Mute(v){ track1Mute = v; },
+  get track2Mute(){ return track2Mute; },
+  set track2Mute(v){ track2Mute = v; },
+  get track1Solo(){ return track1Solo; },
+  set track1Solo(v){ track1Solo = v; },
+  get track2Solo(){ return track2Solo; },
+  set track2Solo(v){ track2Solo = v; },
+  get audioCtx(){ return audioCtx; }
+};
+`;
 
 // Boots the app once and returns the jsdom window with the live app state.
 export function bootApp() {
@@ -109,14 +152,19 @@ export function bootApp() {
 
   // Extract and run the app's inline script in the jsdom context.
   const scriptText = window.document.querySelector('script').textContent;
-  window.eval(scriptText);
+  window.eval(scriptText + TEST_BRIDGE);
 
+  cachedDom = dom;
   cachedWindow = window;
   return window;
 }
 
 // Fresh boot per test file that needs isolated localStorage/state.
 export function freshBoot() {
+  if (cachedDom) {
+    cachedDom.window.close();
+    cachedDom = null;
+  }
   cachedWindow = null;
   return bootApp();
 }

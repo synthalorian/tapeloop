@@ -18,18 +18,19 @@ describe('MIDI map', () => {
 
   it('falls back to defaults when storage is empty', () => {
     app.loadMidiMap();
-    expect(app.getDefaultMidiMap()).toEqual(app.getDefaultMidiMap());
-    const notes = Object.keys(app.getDefaultMidiMap());
-    expect(notes).toHaveLength(8);
+    expect(app.__test.midiMap).toEqual(app.getDefaultMidiMap());
+    app.updateMidiDisplay();
+    const pads = app.document.querySelectorAll('.pad');
+    expect(pads[0].querySelector('.midi-note').textContent).toBe('MIDI:36');
+    expect(pads[7].querySelector('.midi-note').textContent).toBe('MIDI:43');
   });
 
   it('round-trips a custom map through localStorage', () => {
-    app.loadMidiMap(); // establish defaults
-    // Remap note 60 to pad 3 via the app's own machinery.
+    app.loadMidiMap();
     const custom = { 60: 3, 61: 4 };
     app.localStorage.setItem('tapeloop_midi_map', JSON.stringify(custom));
     app.loadMidiMap();
-    // Save again and confirm persistence of the loaded custom map.
+    expect(app.__test.midiMap).toEqual(custom);
     app.saveMidiMap();
     const stored = JSON.parse(app.localStorage.getItem('tapeloop_midi_map'));
     expect(stored).toEqual(custom);
@@ -37,9 +38,23 @@ describe('MIDI map', () => {
 
   it('recovers to defaults on corrupt JSON', () => {
     app.localStorage.setItem('tapeloop_midi_map', '{not valid json!!!');
-    app.loadMidiMap(); // must not throw
-    expect(app.getDefaultMidiMap()).toEqual(app.getDefaultMidiMap());
+    app.loadMidiMap();
+    expect(app.__test.midiMap).toEqual(app.getDefaultMidiMap());
   });
+
+  it.each(['null', '[]', '"notes"', '42', 'true'])(
+    'falls back to defaults when stored JSON is not an object (%s)',
+    (raw) => {
+      app.localStorage.setItem('tapeloop_midi_map', raw);
+      expect(() => {
+        app.loadMidiMap();
+        app.updateMidiDisplay();
+      }).not.toThrow();
+      expect(app.__test.midiMap).toEqual(app.getDefaultMidiMap());
+      const pad0Note = app.document.querySelectorAll('.pad')[0].querySelector('.midi-note');
+      expect(pad0Note.textContent).toBe('MIDI:36');
+    }
+  );
 
   it('updateMidiDisplay writes MIDI note labels onto pads', () => {
     app.localStorage.setItem('tapeloop_midi_map', JSON.stringify({ 36: 0, 37: 1 }));
@@ -53,6 +68,6 @@ describe('MIDI map', () => {
     const pad2Note = pads[2].querySelector('.midi-note');
     expect(pad0Note.textContent).toContain('36');
     expect(pad1Note.textContent).toContain('37');
-    expect(pad2Note.textContent).toBe(''); // unmapped pad shows nothing
+    expect(pad2Note.textContent).toBe('');
   });
 });
