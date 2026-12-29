@@ -74,4 +74,66 @@ describe('trim points', () => {
     expect(app.document.getElementById('trimStart1Val').textContent).toBe('40%');
     expect(app.document.getElementById('trimEnd1Val').textContent).toBe('60%');
   });
+
+  it('preserves exact 1% trims produced by slider steps when loading a pattern', () => {
+    for (const [startPct, endPct] of [[2, 3], [5, 6], [10, 11], [58, 59], [99, 100]]) {
+      app.setTrimPoint(0, 'end', 1);
+      app.setTrimPoint(0, 'start', 0);
+      app.setTrimPoint(0, 'start', startPct / 100);
+      app.setTrimPoint(0, 'end', endPct / 100);
+      app.__test.bpm = 120;
+
+      app.prompt = () => `trim-${startPct}`;
+      app.document.getElementById('savePatternBtn').click();
+
+      app.setTrimPoint(0, 'start', 0);
+      app.setTrimPoint(0, 'end', 1);
+      expect(app.__test.trimPoints[0]).toEqual({ start: 0, end: 1 });
+
+      app.updatePatternSelect();
+      app.document.getElementById('patternSelect').value = `trim-${startPct}`;
+      app.document.getElementById('loadPatternBtn').click();
+
+      const t = app.__test.trimPoints[0];
+      expect(t.start).toBeCloseTo(startPct / 100, 10);
+      expect(t.end).toBeCloseTo(endPct / 100, 10);
+    }
+  });
+
+  it('still rejects inverted or zero-length trims on sanitize', () => {
+    app.savePatterns({
+      inverted: {
+        sequencer: Array(16).fill(false),
+        trimPoints: [{ start: 0.8, end: 0.2 }, { start: 0.4, end: 0.4 }],
+      },
+    });
+    app.updatePatternSelect();
+    app.document.getElementById('patternSelect').value = 'inverted';
+    app.document.getElementById('loadPatternBtn').click();
+
+    expect(app.__test.trimPoints[0]).toEqual({ start: 0, end: 1 });
+    expect(app.__test.trimPoints[1]).toEqual({ start: 0, end: 1 });
+  });
+
+  it('syncs trim indicators for all pads after loading a pattern and on boot', () => {
+    for (const pad of app.document.querySelectorAll('.pad')) {
+      expect(pad.querySelector('.trim-indicator').style.width).toBe('100%');
+    }
+
+    const trims = Array.from({ length: 8 }, (_, i) => ({ start: 0, end: 1 }));
+    trims[2] = { start: 0.25, end: 0.75 };
+    trims[7] = { start: 0.1, end: 0.4 };
+    app.savePatterns({
+      fullTrim: { sequencer: Array(16).fill(false), trimPoints: trims },
+    });
+    app.updatePatternSelect();
+    app.document.getElementById('patternSelect').value = 'fullTrim';
+    app.document.getElementById('loadPatternBtn').click();
+
+    const pads = app.document.querySelectorAll('.pad');
+    expect(pads[2].querySelector('.trim-indicator').style.left).toBe('25%');
+    expect(pads[2].querySelector('.trim-indicator').style.width).toBe('50%');
+    expect(parseFloat(pads[7].querySelector('.trim-indicator').style.left)).toBeCloseTo(10, 10);
+    expect(parseFloat(pads[7].querySelector('.trim-indicator').style.width)).toBeCloseTo(30, 10);
+  });
 });
