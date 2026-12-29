@@ -348,4 +348,100 @@ describe('pattern JSON import/export', () => {
     expect(exported.version).toBe('1.1');
     expect(exported.pattern).toEqual(pattern);
   });
+
+  it('ignores prototype-inherited bank names on pattern load without polluting prototypes', () => {
+    const seq = Array(16).fill(true);
+    const raw = JSON.stringify({
+      protoBank: { sequencer: seq, bank: '__proto__', bpm: 110 },
+      ctorBank: { sequencer: seq, bank: 'constructor', bpm: 110 },
+      strBank: { sequencer: seq, bank: 'toString', bpm: 110 },
+    });
+    app.localStorage.setItem('tapeloop_patterns', raw);
+    app.updatePatternSelect();
+
+    for (const name of ['protoBank', 'ctorBank', 'strBank']) {
+      app.switchBank('B');
+      clickLoad(name);
+      expect(app.__test.currentBank).toBe('B');
+    }
+
+    expect(app.Object.prototype.sequencer).toBeUndefined();
+    expect(app.Object.prototype.hasOwnProperty('sequencer')).toBe(false);
+    expect(Object.keys(app.__test.banks).sort()).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('saves, loads, and deletes patterns named like special object keys', () => {
+    app.__test.sequencer[3] = true;
+    app.prompt = () => '__proto__';
+    app.document.getElementById('savePatternBtn').click();
+
+    const stored = app.getPatterns();
+    expect(Object.prototype.hasOwnProperty.call(stored, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(stored)).toBe(app.Object.prototype);
+    expect(stored['__proto__'].sequencer[3]).toBe(true);
+
+    app.__test.sequencer[3] = false;
+    clickLoad('__proto__');
+    expect(app.__test.sequencer[3]).toBe(true);
+    expect(app.document.getElementById('status').textContent).toBe('Loaded pattern: __proto__');
+
+    app.updatePatternSelect();
+    app.document.getElementById('patternSelect').value = '__proto__';
+    app.document.getElementById('deletePatternBtn').click();
+    expect(Object.prototype.hasOwnProperty.call(app.getPatterns(), '__proto__')).toBe(false);
+  });
+
+  it('reports missing patterns and exports as not found for inherited Object properties', () => {
+    let createdUrls = 0;
+    app.URL.createObjectURL = () => { createdUrls++; return 'blob:x'; };
+    const clickSpy = vi.spyOn(app.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const select = app.document.getElementById('patternSelect');
+    for (const key of ['toString', 'constructor', 'valueOf']) {
+      const opt = app.document.createElement('option');
+      opt.value = key;
+      opt.textContent = key;
+      select.appendChild(opt);
+      select.value = key;
+
+      app.document.getElementById('loadPatternBtn').click();
+      expect(app.document.getElementById('status').textContent).toBe('Pattern not found');
+
+      app.document.getElementById('exportPatternBtn').click();
+      expect(app.document.getElementById('status').textContent).toBe('Pattern not found');
+    }
+    expect(createdUrls).toBe(0);
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it('imports special-key and non-string names without prototype collisions or lost entries', async () => {
+    expect(await importJson({ name: 'toString', pattern: { sequencer: [true] } })).toBe('Imported pattern: toString');
+    expect(await importJson({ name: '__proto__', pattern: { sequencer: [false, true] } })).toBe('Imported pattern: __proto__');
+    expect(await importJson({ name: 'constructor', pattern: { sequencer: [true] } })).toBe('Imported pattern: constructor');
+    expect(await importJson({ name: 'constructor', pattern: { sequencer: [false] } })).toBe('Imported pattern: constructor (1)');
+
+    const patterns = app.getPatterns();
+    for (const key of ['toString', '__proto__', 'constructor', 'constructor (1)']) {
+      expect(Object.prototype.hasOwnProperty.call(patterns, key)).toBe(true);
+    }
+    expect(patterns['__proto__'].sequencer).toEqual([false, true]);
+    expect(Object.getPrototypeOf(patterns)).toBe(app.Object.prototype);
+
+    expect(await importJson({ name: 123, pattern: { sequencer: [true] } }, 'numeric.json')).toBe('Imported pattern: numeric');
+    expect(await importJson({ name: { tag: 1 }, pattern: { sequencer: [true] } }, 'obj-name.json')).toBe('Imported pattern: obj-name');
+  });
+
+  it('does not throw or claim success when localStorage writes fail on save or import', async () => {
+    vi.spyOn(app.Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new app.Error('QuotaExceededError');
+    });
+
+    app.prompt = () => 'quota-test';
+    expect(() => app.document.getElementById('savePatternBtn').onclick()).not.toThrow();
+    expect(app.document.getElementById('status').textContent).toMatch(/Failed to save pattern/);
+
+    const status = await importJson({ name: 'quota-import', pattern: { sequencer: [true] } });
+    expect(status).toMatch(/Failed/);
+    expect(status).not.toContain('Imported pattern:');
+  });
 });

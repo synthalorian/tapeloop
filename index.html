@@ -238,6 +238,14 @@ function isRecord(value){
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasOwn(obj, key){
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function setOwn(obj, key, value){
+  Object.defineProperty(obj, key, {value, enumerable:true, writable:true, configurable:true});
+}
+
 function loadMidiMap(){
   try{
     const stored = localStorage.getItem(MIDI_STORAGE_KEY);
@@ -453,7 +461,12 @@ function getSongs(){
 }
 
 function saveSongs(songs){
-  localStorage.setItem(SONG_KEY, JSON.stringify(songs));
+  try{
+    localStorage.setItem(SONG_KEY, JSON.stringify(songs));
+    return true;
+  }catch(e){
+    return false;
+  }
 }
 
 function updateSongSelect(){
@@ -472,8 +485,11 @@ function saveSong(){
   const name = prompt('Song name:');
   if(!name)return;
   const songs = getSongs();
-  songs[name] = {chain: [...songChain], bpm};
-  saveSongs(songs);
+  setOwn(songs, name, {chain: [...songChain], bpm});
+  if(!saveSongs(songs)){
+    updateStatus('Failed to save song: storage unavailable');
+    return;
+  }
   updateSongSelect();
   updateStatus(`Saved song: ${name}`);
 }
@@ -482,8 +498,8 @@ function loadSong(){
   const name = document.getElementById('songSelect').value;
   if(!name){updateStatus('Select a song first');return;}
   const songs = getSongs();
+  if(!hasOwn(songs, name) || !songs[name]){updateStatus('Song not found');return;}
   const s = songs[name];
-  if(!s){updateStatus('Song not found');return;}
   if(!isRecord(s) || !Array.isArray(s.chain)){
     updateStatus('Invalid song');
     return;
@@ -1007,7 +1023,12 @@ function getPatterns(){
   }catch(e){return {};}
 }
 function savePatterns(patterns){
-  localStorage.setItem(PATTERN_KEY,JSON.stringify(patterns));
+  try{
+    localStorage.setItem(PATTERN_KEY,JSON.stringify(patterns));
+    return true;
+  }catch(e){
+    return false;
+  }
 }
 function updatePatternSelect(){
   const select = document.getElementById('patternSelect');
@@ -1024,14 +1045,17 @@ document.getElementById('savePatternBtn').onclick = ()=>{
   const name = prompt('Pattern name:');
   if(!name)return;
   const patterns = getPatterns();
-  patterns[name] = {
+  setOwn(patterns, name, {
     sequencer:[...sequencer],
     sequencer2:[...sequencer2],
     bpm,
     trimPoints: JSON.parse(JSON.stringify(trimPoints)),
     bank: currentBank
-  };
-  savePatterns(patterns);
+  });
+  if(!savePatterns(patterns)){
+    updateStatus('Failed to save pattern: storage unavailable');
+    return;
+  }
   updatePatternSelect();
   updateStatus(`Saved pattern: ${name}`);
 };
@@ -1039,8 +1063,8 @@ document.getElementById('loadPatternBtn').onclick = ()=>{
   const name = document.getElementById('patternSelect').value;
   if(!name){updateStatus('Select a pattern first');return;}
   const patterns = getPatterns();
+  if(!hasOwn(patterns, name) || !patterns[name]){updateStatus('Pattern not found');return;}
   const p = patterns[name];
-  if(!p){updateStatus('Pattern not found');return;}
   if(!isRecord(p) || !Array.isArray(p.sequencer) || (p.sequencer2 !== undefined && !Array.isArray(p.sequencer2))){
     updateStatus('Invalid pattern');
     return;
@@ -1062,7 +1086,7 @@ document.getElementById('loadPatternBtn').onclick = ()=>{
     }
   }
 
-  if(p.bank && banks[p.bank]){
+  if(typeof p.bank === 'string' && hasOwn(banks, p.bank)){
     currentBank = p.bank;
     document.querySelectorAll('.bank-btn[data-bank]').forEach(btn=>{
       btn.classList.toggle('active', btn.dataset.bank === currentBank);
@@ -1078,8 +1102,12 @@ document.getElementById('deletePatternBtn').onclick = ()=>{
   const name = document.getElementById('patternSelect').value;
   if(!name)return;
   const patterns = getPatterns();
+  if(!hasOwn(patterns, name)){updateStatus('Pattern not found');return;}
   delete patterns[name];
-  savePatterns(patterns);
+  if(!savePatterns(patterns)){
+    updateStatus('Failed to delete pattern: storage unavailable');
+    return;
+  }
   updatePatternSelect();
   updateStatus(`Deleted pattern: ${name}`);
 };
@@ -1089,8 +1117,8 @@ document.getElementById('exportPatternBtn').onclick = ()=>{
   const name = document.getElementById('patternSelect').value;
   if(!name){updateStatus('Select a pattern to export');return;}
   const patterns = getPatterns();
+  if(!hasOwn(patterns, name) || !isRecord(patterns[name])){updateStatus('Pattern not found');return;}
   const pattern = patterns[name];
-  if(!pattern){updateStatus('Pattern not found');return;}
 
   const exportData = {
     name: name,
@@ -1124,19 +1152,23 @@ importFileInput.onchange = (e)=>{
         updateStatus('Invalid pattern file');
         return;
       }
-      const name = data.name || file.name.replace(/\.json$/i, '');
+      const fallbackName = file.name ? file.name.replace(/\.json$/i, '') : '';
+      const name = (typeof data.name === 'string' && data.name.trim()) ? data.name : (fallbackName || 'pattern');
       const patterns = getPatterns();
       // If name exists, append number
       let finalName = name;
       let counter = 1;
-      while(patterns[finalName]){
+      while(hasOwn(patterns, finalName)){
         finalName = `${name} (${counter})`;
         counter++;
       }
       // Backward-compat: ensure sequencer2 exists
       if(!data.pattern.sequencer2) data.pattern.sequencer2 = Array(16).fill(false);
-      patterns[finalName] = data.pattern;
-      savePatterns(patterns);
+      setOwn(patterns, finalName, data.pattern);
+      if(!savePatterns(patterns)){
+        updateStatus('Failed to import pattern: storage unavailable');
+        return;
+      }
       updatePatternSelect();
       updateStatus(`Imported pattern: ${finalName}`);
     }catch(err){

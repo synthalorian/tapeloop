@@ -438,4 +438,30 @@ describe('song persistence', () => {
     expect(app.__test.currentBank).toBe('A');
     expect(app.document.getElementById('status').textContent).toBe('Loaded song: partial');
   });
+
+  it('round-trips songs named __proto__ and treats inherited keys as missing', () => {
+    app.__test.songChain = ['A', 'B'];
+    app.__test.bpm = 125;
+    app.prompt = () => '__proto__';
+    app.document.getElementById('saveSongBtn').click();
+
+    const songs = app.getSongs();
+    expect(Object.prototype.hasOwnProperty.call(songs, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(songs)).toBe(app.Object.prototype);
+    expect(songs['__proto__'].chain).toEqual(['A', 'B']);
+
+    app.updateSongSelect();
+    const select = app.document.getElementById('songSelect');
+    select.value = '__proto__';
+    app.__test.songChain = [];
+    app.document.getElementById('loadSongBtn').click();
+    expect(app.__test.songChain).toEqual(['A', 'B']);
+
+    const ghost = app.document.createElement('option');
+    ghost.value = 'toString';
+    select.appendChild(ghost);
+    select.value = 'toString';
+    app.document.getElementById('loadSongBtn').click();
+    expect(app.document.getElementById('status').textContent).toBe('Song not found');
+  });
 });
