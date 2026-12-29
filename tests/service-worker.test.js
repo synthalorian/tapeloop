@@ -14,7 +14,7 @@ function createResponse(status = 200, body = 'ok') {
   return { response, clone };
 }
 
-function createHarness(initialCaches = {}) {
+function createHarness(initialCaches = {}, scope = 'https://example.com/tapeloop/') {
   const listeners = {};
   const stores = new Map();
   const cacheKey = (req) => (typeof req === 'string' ? req : req.url);
@@ -60,6 +60,7 @@ function createHarness(initialCaches = {}) {
     },
     skipWaiting: vi.fn(() => Promise.resolve()),
     clients: { claim: vi.fn(() => Promise.resolve()) },
+    registration: { scope },
   };
 
   const fetchMock = vi.fn();
@@ -68,6 +69,7 @@ function createHarness(initialCaches = {}) {
     self,
     caches,
     fetch: fetchMock,
+    URL,
   });
 
   async function runLifecycle(type) {
@@ -105,7 +107,12 @@ describe('service worker', () => {
     const cache = h.stores.get('tapeloop-v2');
     expect(cache.addAll).toHaveBeenCalledTimes(1);
     const urls = cache.addAll.mock.calls[0][0];
-    expect(urls).toEqual(expect.arrayContaining(['/', '/index.html', '/manifest.json', '/service-worker.js']));
+    expect(urls).toEqual(expect.arrayContaining([
+      'https://example.com/tapeloop/',
+      'https://example.com/tapeloop/index.html',
+      'https://example.com/tapeloop/manifest.json',
+      'https://example.com/tapeloop/service-worker.js',
+    ]));
     expect(h.self.skipWaiting).toHaveBeenCalledTimes(1);
     expect(h.self.clients.claim).not.toHaveBeenCalled();
   });
@@ -128,9 +135,9 @@ describe('service worker', () => {
 
   it('fetch serves cache hits without touching the network', async () => {
     const cached = { body: 'cached page' };
-    const h = createHarness({ 'tapeloop-v2': { '/index.html': cached } });
+    const h = createHarness({ 'tapeloop-v2': { 'https://example.com/tapeloop/index.html': cached } });
 
-    const { response, event } = await h.runFetch({ url: '/index.html', method: 'GET', mode: 'navigate' });
+    const { response, event } = await h.runFetch({ url: 'https://example.com/tapeloop/index.html', method: 'GET', mode: 'navigate' });
 
     expect(response).toBe(cached);
     expect(h.fetchMock).not.toHaveBeenCalled();
@@ -195,13 +202,36 @@ describe('service worker', () => {
 
   it('fetch falls back to cached index.html for offline navigations only', async () => {
     const offlinePage = { body: 'offline shell' };
-    const h = createHarness({ 'tapeloop-v2': { '/index.html': offlinePage } });
+    const h = createHarness({ 'tapeloop-v2': { 'https://example.com/tapeloop/index.html': offlinePage } });
     h.fetchMock.mockRejectedValue(new Error('network down'));
 
-    const nav = await h.runFetch({ url: '/some/route', method: 'GET', mode: 'navigate' });
+    const nav = await h.runFetch({ url: 'https://example.com/tapeloop/some/route', method: 'GET', mode: 'navigate' });
     expect(nav.response).toBe(offlinePage);
 
-    const asset = await h.runFetch({ url: '/missing-asset.js', method: 'GET', mode: 'no-cors' });
+    const asset = await h.runFetch({ url: 'https://example.com/tapeloop/missing-asset.js', method: 'GET', mode: 'no-cors' });
     expect(asset.response).toBeUndefined();
+  });
+
+  it('scopes precache URLs and offline navigation fallback to a subpath scope', async () => {
+    const scope = 'https://example.com/apps/tapeloop/';
+    const h = createHarness({}, scope);
+    await h.runLifecycle('install');
+
+    const urls = h.stores.get('tapeloop-v2').addAll.mock.calls[0][0];
+    expect(urls).toEqual([
+      'https://example.com/apps/tapeloop/',
+      'https://example.com/apps/tapeloop/index.html',
+      'https://example.com/apps/tapeloop/manifest.json',
+      'https://example.com/apps/tapeloop/service-worker.js',
+    ]);
+
+    const decoyRoot = { body: 'other site root index' };
+    const rootCache = h.makeCache();
+    rootCache.entries.set('https://example.com/index.html', decoyRoot);
+    h.stores.set('other-cache', rootCache);
+
+    h.fetchMock.mockRejectedValue(new Error('network down'));
+    const nav = await h.runFetch({ url: 'https://example.com/apps/tapeloop/deep/route', method: 'GET', mode: 'navigate' });
+    expect(nav.response).toEqual({ url: 'https://example.com/apps/tapeloop/index.html', cachedByAddAll: true });
   });
 });

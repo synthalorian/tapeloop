@@ -1,10 +1,12 @@
 // TapeLoop Service Worker - caches assets for offline PWA support
 const CACHE_NAME = 'tapeloop-v2';
+const SCOPE = self.registration.scope;
+const INDEX_URL = new URL('index.html', SCOPE).href;
 const CACHE_URLS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/service-worker.js'
+  SCOPE,
+  INDEX_URL,
+  new URL('manifest.json', SCOPE).href,
+  new URL('service-worker.js', SCOPE).href
 ];
 
 // Install: cache core assets
@@ -47,7 +49,7 @@ self.addEventListener('fetch', (event) => {
       });
     }).catch(() => {
       if (event.request.mode === 'navigate') {
-        return caches.match('/index.html');
+        return caches.match(INDEX_URL);
       }
     })
   );
